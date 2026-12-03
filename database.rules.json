@@ -16,6 +16,8 @@
       "jobs": { ".read": "auth != null", ".write": "auth != null" },
       "attendance": { ".read": "auth != null", ".write": "auth != null" },
       "holidays": { ".read": "auth != null", ".write": "auth != null" },
+      "inventory": { ".read": "auth != null", ".write": "auth != null" },
+      "inventoryLog": { ".read": "auth != null", ".write": "auth != null" },
       "energyCheck": {
         ".read": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists()",
         "projects": { "$id": { ".write": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists() && (root.child('pm/users/' + auth.uid + '/roles/0').val() == 'admin' || root.child('pm/users/' + auth.uid + '/roles/1').val() == 'admin' || root.child('pm/users/' + auth.uid + '/roles/2').val() == 'admin' || root.child('pm/users/' + auth.uid + '/roles/3').val() == 'admin' || root.child('pm/users/' + auth.uid + '/roles/4').val() == 'admin' || root.child('pm/users/' + auth.uid + '/roles/0').val() == 'eoCoordinator' || root.child('pm/users/' + auth.uid + '/roles/1').val() == 'eoCoordinator' || root.child('pm/users/' + auth.uid + '/roles/2').val() == 'eoCoordinator' || root.child('pm/users/' + auth.uid + '/roles/3').val() == 'eoCoordinator' || root.child('pm/users/' + auth.uid + '/roles/4').val() == 'eoCoordinator' || !data.exists() || data.child('createdBy').val() == auth.uid)" } },

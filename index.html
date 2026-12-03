@@ -419,6 +419,7 @@ button.btn{padding:8px 16px;border:none;border-radius:6px;cursor:pointer;font-si
       <div class="nav-item" data-view="projects"><span class="nav-ico">◈</span> Projects</div>
       <div class="nav-item" data-view="items"><span class="nav-ico">☑</span> Items</div>
       <div class="nav-item" data-view="workdone"><span class="nav-ico">▥</span> Work Done</div>
+      <div class="nav-item" data-view="inventory"><span class="nav-ico">▨</span> Inventory</div>
       <div class="nav-item money-only" data-view="claims"><span class="nav-ico">◧</span> Claims</div>
       <div class="nav-item" data-view="documents"><span class="nav-ico">▤</span> Documents</div>
       <div class="nav-item admin-only" data-view="users" style="display:none"><span class="nav-ico">⚙</span> Users</div>
@@ -450,6 +451,7 @@ button.btn{padding:8px 16px;border:none;border-radius:6px;cursor:pointer;font-si
       <div class="view" id="view-projects"></div>
       <div class="view" id="view-items"></div>
       <div class="view" id="view-workdone"></div>
+      <div class="view" id="view-inventory"></div>
       <div class="view" id="view-claims"></div>
       <div class="view" id="view-documents"></div>
       <div class="view" id="view-users"></div>
@@ -505,9 +507,9 @@ if (FB_ENABLED) {
 /* Every user must sign in and be given a role by an admin. There is no
    anonymous or public read-only mode. */
 var LS_KEY = 'iht_pm_v2';
-var COLS = ['projects','items','documents','photos','claims','folders','users','roster','payments','team','jobs','attendance','holidays'];
+var COLS = ['projects','items','documents','photos','claims','folders','users','roster','payments','team','jobs','attendance','holidays','inventory','inventoryLog'];
 
-var state = { projects:{}, items:{}, documents:{}, photos:{}, claims:{}, folders:{}, users:{}, roster:{}, payments:{}, team:{}, jobs:{}, attendance:{}, holidays:{} };
+var state = { projects:{}, items:{}, documents:{}, photos:{}, claims:{}, folders:{}, users:{}, roster:{}, payments:{}, team:{}, jobs:{}, attendance:{}, holidays:{}, inventory:{}, inventoryLog:{} };
 var currentUser = null;
 var db = null, storage = null, auth = null, functions = null;
 
@@ -1298,7 +1300,7 @@ function subscribeFirebase(){
 
 /* ---------- navigation ---------- */
 var currentView = 'dashboard';
-var VIEW_TITLES = { dashboard:'Dashboard', calendar:'Team Calendar', weekly:'Weekly Schedule', projects:'Projects', items:'Items', workdone:'Work Done', claims:'Progress Claims', documents:'Documents', users:'Users' };
+var VIEW_TITLES = { dashboard:'Dashboard', calendar:'Team Calendar', weekly:'Weekly Schedule', projects:'Projects', items:'Items', workdone:'Work Done', inventory:'Inventory', claims:'Progress Claims', documents:'Documents', users:'Users' };
 function switchView(v){
   currentView=v;
   document.querySelectorAll('.nav-item').forEach(function(n){ n.classList.toggle('active', n.dataset.view===v); });
@@ -1307,7 +1309,7 @@ function switchView(v){
   closeSidebar(); renderCurrent();
 }
 function renderCurrent(){
-  var r = { dashboard:renderDashboard, calendar:renderCalendarView, weekly:renderWeeklyView, projects:renderProjects, items:renderItemsView, workdone:renderWorkDoneView, claims:renderClaims, documents:renderDocuments, users:renderUsers }[currentView];
+  var r = { dashboard:renderDashboard, calendar:renderCalendarView, weekly:renderWeeklyView, projects:renderProjects, items:renderItemsView, workdone:renderWorkDoneView, inventory:renderInventoryView, claims:renderClaims, documents:renderDocuments, users:renderUsers }[currentView];
   if(r) r();
 }
 document.getElementById('navMenu').addEventListener('click', function(e){ var i=e.target.closest('.nav-item'); if(i) switchView(i.dataset.view); });
@@ -1677,8 +1679,8 @@ function renderProjectDetail(){
   var head='<div class="modal-head"><div><h2>'+esc(p.name)+'</h2>'+
       '<div class="sub">'+[p.projectType,statusLabel(p.status),p.client,p.site].filter(Boolean).map(esc).join(' • ')+'</div>'+
     '</div><button class="modal-close" data-close>&times;</button></div>';
-  var tabList=['overview','items','workdone','photos','documents'].concat(canSeePrice(p)?['claims']:[]);
-  var TAB_LABELS={overview:'Overview',items:'Items',workdone:'Work Done',photos:'Photos',documents:'Documents',claims:'Claims'};
+  var tabList=['overview','items','workdone','photos','documents','inventory'].concat(canSeePrice(p)?['claims']:[]);
+  var TAB_LABELS={overview:'Overview',items:'Items',workdone:'Work Done',photos:'Photos',documents:'Documents',inventory:'Inventory',claims:'Claims'};
   var tabs='<div class="detail-tabs">'+tabList.map(function(t){
       return '<div class="detail-tab'+(detailTab===t?' active':'')+'" data-tab="'+t+'">'+TAB_LABELS[t]+'</div>'; }).join('')+'</div>';
   openModal(head+tabs+'<div id="detailBody"></div>', true);
@@ -1695,6 +1697,7 @@ function renderDetailBody(){
   else if(detailTab==='photos'){ body.innerHTML=detailPhotos(p); wireProjectPhotoUpload(p); wireFolderChrome(p); }
   else if(detailTab==='claims') body.innerHTML=detailClaims(p);
   else if(detailTab==='documents'){ body.innerHTML=detailDocuments(p); wireDocUpload(p.id); wireFolderChrome(p); }
+  else if(detailTab==='inventory'){ body.innerHTML=detailInventory(p); wireDetailInventory(p); }
   wireDetailActions(p);
 }
 function detailOverview(p){
@@ -2497,6 +2500,316 @@ function renderItemsView(){
   if(!projs.length){ el.innerHTML='<div class="empty-state">'+((isSalesman()||isLapCoordinator()||isEOCoordinator())?'No projects have been assigned to you yet.':'No projects yet.')+'</div>'; return; }
   el.innerHTML='<div class="project-grid">'+projs.map(projectCardHTML).join('')+'</div>';
   wireProjectCards(el, 'items');
+}
+
+/* =====================================================================
+   INVENTORY — leftover material from finished/ongoing projects, kept so
+   a new project can check what's already in the store before buying.
+     pm/inventory    — one record per material line: description, category,
+                       spec, qty (CURRENT balance), unit, condition, location,
+                       source project, optional unit cost (admin only)
+     pm/inventoryLog — every stock movement: 'in' (recorded as leftover),
+                       'out' (taken for a project), 'adjust' (qty corrected
+                       by editing). The log is the audit trail; inventory.qty
+                       is the live balance and is what every screen reads.
+   Every signed-in role can record and take material (it's a shared store,
+   not tied to one project's edit rights); only admin sees/edits cost and
+   can delete a record outright.
+   ===================================================================== */
+var INV_CONDITIONS=[['new','New / unused'],['used-good','Used - good'],['used-repair','Used - needs repair']];
+function invConditionLabel(c){ var f=INV_CONDITIONS.filter(function(x){ return x[0]===c; })[0]; return f?f[1]:(c||'—'); }
+function canManageInventory(){ return hasAccess(); }
+function canSeeInvCost(){ return isAdmin(); }
+function myName(){ return currentUser? (currentUser.name||currentUser.email||'') : ''; }
+function invList(){ return Object.values(state.inventory||{}); }
+function invInStock(){ return invList().filter(function(r){ return (Number(r.qty)||0)>0; }); }
+function invLogsFor(invId){ return Object.values(state.inventoryLog||{}).filter(function(l){ return l.invId===invId; })
+  .sort(function(a,b){ return (a.date||'')<(b.date||'')?-1:(a.date||'')>(b.date||'')?1:(a.createdAt||0)-(b.createdAt||0); }); }
+function invCategories(){ return Array.from(new Set(invList().map(function(r){ return (r.category||'').trim(); }).filter(Boolean))).sort(); }
+function invSourceLabel(r){
+  if(r.sourceProjectId && state.projects[r.sourceProjectId]) return state.projects[r.sourceProjectId].name;
+  return r.sourceLabel||'';
+}
+function invQtyText(r){ return fmtNum(r.qty)+(r.unit?' '+esc(r.unit):''); }
+function invLog(entry){
+  put('inventoryLog', Object.assign({ date:todayISO(), byName:myName(), createdAt:Date.now() }, entry));
+}
+
+/* ---- matching stock to a project's items ----
+   BQ descriptions are long ("Supply, deliver and install 2HP submersible
+   pump c/w ...") while a store record is short ("2HP submersible pump"), so
+   plain Jaccard punishes the length difference. Score instead by how much
+   of the INVENTORY description appears in the item: coverage of its
+   meaningful words, needing at least 2 shared words (or the only word). */
+var INV_STOP={};
+('and the for with nos no set sets unit units each lot lots supply supplies deliver delivery install installation installed complete '+
+ 'including include incl provide provision all item items type size from into other works work etc of to in on at as by or c/w cw '+
+ 'be is are new used').split(' ').forEach(function(w){ INV_STOP[w]=1; });
+function invWords(s){
+  return Array.from(new Set((s||'').toLowerCase().replace(/[^a-z0-9.]+/g,' ').split(' ')
+    .map(function(w){ return w.replace(/^\.+|\.+$/g,''); })
+    .filter(function(w){ return w.length>=2 && !INV_STOP[w]; })));
+}
+function invMatchScore(r, it){
+  var A=invWords([r.description,r.spec].join(' ')); if(!A.length) return 0;
+  var B={}; invWords([it.description,it.section].join(' ')).forEach(function(w){ B[w]=1; });
+  var inter=A.filter(function(w){ return B[w]; }).length;
+  if(inter < Math.min(2, A.length)) return 0;
+  var cov=inter/A.length;
+  return cov>=0.5? cov : 0;
+}
+/* for each in-stock record, the project items it could serve (best first) */
+function invSuggestionsFor(p){
+  var its=projectItems(p.id); if(!its.length) return [];
+  var out=[];
+  invInStock().forEach(function(r){
+    var hits=[];
+    its.forEach(function(it){ var s=invMatchScore(r,it); if(s) hits.push({ item:it, score:s }); });
+    if(hits.length){ hits.sort(function(a,b){ return b.score-a.score; }); out.push({ rec:r, hits:hits, best:hits[0].score }); }
+  });
+  return out.sort(function(a,b){ return b.best-a.best; });
+}
+
+/* ---------- Inventory page ---------- */
+var invSearch='', invCat='', invCond='', invShowUsed=false;
+function renderInventoryView(){
+  var el=document.getElementById('view-inventory');
+  // keep the toolbar (and the search box's focus) across live-sync re-renders
+  if(!document.getElementById('invTableWrap')){
+    el.innerHTML='<div id="invStats"></div>'+
+      '<div class="toolbar">'+
+        '<input type="search" id="invSearchBox" placeholder="Search material, spec, location, project…" style="flex:1;min-width:180px" value="'+esc(invSearch)+'">'+
+        '<select id="invCatSel"></select>'+
+        '<select id="invCondSel"><option value="">All conditions</option>'+INV_CONDITIONS.map(function(c){ return '<option value="'+c[0]+'">'+c[1]+'</option>'; }).join('')+'</select>'+
+        '<label><input type="checkbox" id="invShowUsedChk"'+(invShowUsed?' checked':'')+'> Show used up</label>'+
+        (canManageInventory()?'<button class="btn btn-add" id="invAddBtn">+ Record Material</button>':'')+
+      '</div><div id="invTableWrap"></div>';
+    document.getElementById('invSearchBox').addEventListener('input', function(){ invSearch=this.value.toLowerCase().trim(); renderInventoryTable(); });
+    document.getElementById('invCatSel').addEventListener('change', function(){ invCat=this.value; renderInventoryTable(); });
+    document.getElementById('invCondSel').addEventListener('change', function(){ invCond=this.value; renderInventoryTable(); });
+    document.getElementById('invShowUsedChk').addEventListener('change', function(){ invShowUsed=this.checked; renderInventoryTable(); });
+    var add=document.getElementById('invAddBtn'); if(add) add.addEventListener('click', function(){ openInventoryForm({}); });
+  }
+  var cats=invCategories(); if(invCat && cats.indexOf(invCat)<0) invCat='';
+  document.getElementById('invCatSel').innerHTML='<option value="">All categories</option>'+cats.map(function(c){ return '<option value="'+esc(c)+'"'+(invCat===c?' selected':'')+'>'+esc(c)+'</option>'; }).join('');
+  document.getElementById('invCondSel').value=invCond;
+  var stock=invInStock();
+  var value=stock.reduce(function(s,r){ return s+(Number(r.qty)||0)*(Number(r.unitCost)||0); },0);
+  document.getElementById('invStats').innerHTML='<div class="stat-row">'+
+    statCard(stock.length,'Items in stock')+
+    statCard(invCategories().length,'Categories')+
+    statCard(invList().length-stock.length,'Used up')+
+    (canSeeInvCost()? statCard(fmtRM(value),'Stock value (where cost entered)','money') : statCard(new Set(stock.map(function(r){ return r.location||''; }).filter(Boolean)).size,'Store locations'))+
+  '</div>';
+  renderInventoryTable();
+}
+function renderInventoryTable(){
+  var wrap=document.getElementById('invTableWrap'); if(!wrap) return;
+  var rows=invList().filter(function(r){
+    if(!invShowUsed && !((Number(r.qty)||0)>0)) return false;
+    if(invCat && (r.category||'')!==invCat) return false;
+    if(invCond && (r.condition||'')!==invCond) return false;
+    if(invSearch){
+      var hay=[r.description,r.spec,r.category,r.location,r.notes,invSourceLabel(r)].join(' ').toLowerCase();
+      if(hay.indexOf(invSearch)<0) return false;
+    }
+    return true;
+  }).sort(function(a,b){ return (a.category||'~').localeCompare(b.category||'~') || (a.description||'').localeCompare(b.description||''); });
+  if(!invList().length){
+    wrap.innerHTML='<div class="empty-state">No material in inventory yet.<br>'+(canManageInventory()?'When a project has material left over, click <b>+ Record Material</b> — or use the <b>Inventory</b> tab inside the project.':'')+'</div>';
+    return;
+  }
+  wrap.innerHTML=rows.length? invTableHTML(rows, { showSource:true }) : '<div class="empty-state" style="padding:24px 0">No material matches.</div>';
+  wireInvRowActions(wrap);
+}
+/* one table shared by the Inventory page and the project tab */
+function invTableHTML(rows, opt){
+  opt=opt||{}; var cost=canSeeInvCost(); var manage=canManageInventory();
+  return '<table class="item-table"><thead><tr><th>Material</th><th>Category</th><th class="num-col">Qty</th><th>Condition</th><th>Location</th>'+
+    (opt.showSource?'<th>From Project</th>':'')+'<th>Recorded</th>'+(cost?'<th class="amt">Unit Cost</th>':'')+
+    (opt.matchCol?'<th>Matches in this project</th>':'')+'<th style="width:150px"></th></tr></thead><tbody>'+
+    rows.map(function(row){
+      var r=row.rec||row; var empty=!((Number(r.qty)||0)>0);
+      return '<tr'+(empty?' style="opacity:.55"':'')+'>'+
+        '<td class="item-desc"><b>'+esc(r.description||'')+'</b>'+(r.spec?'<div style="font-size:11px;color:#aab4cc">'+esc(r.spec)+'</div>':'')+(r.notes?'<div style="font-size:11px;color:#7a8bb0">'+esc(r.notes)+'</div>':'')+'</td>'+
+        '<td>'+(r.category?'<span class="doc-badge">'+esc(r.category)+'</span>':'')+'</td>'+
+        '<td class="num-col" style="white-space:nowrap">'+(empty?'<span class="pill overdue">Used up</span>':'<b>'+invQtyText(r)+'</b>')+'</td>'+
+        '<td>'+esc(invConditionLabel(r.condition))+'</td>'+
+        '<td>'+esc(r.location||'')+'</td>'+
+        (opt.showSource?'<td>'+esc(invSourceLabel(r))+'</td>':'')+
+        '<td style="white-space:nowrap">'+fmtDate(r.recordedAt)+'</td>'+
+        (cost?'<td class="amt">'+(r.unitCost!==''&&r.unitCost!=null?fmtRM(r.unitCost):'')+'</td>':'')+
+        (opt.matchCol?'<td style="font-size:12px;color:#ccd3e0">'+row.hits.slice(0,3).map(function(h){ return (h.item.no?'<b>'+esc(h.item.no)+'</b> ':'')+esc((h.item.description||'').slice(0,90))+((h.item.description||'').length>90?'…':''); }).join('<br>')+(row.hits.length>3?'<br><span style="color:#7a8bb0">+'+(row.hits.length-3)+' more</span>':'')+'</td>':'')+
+        '<td style="white-space:nowrap;text-align:right">'+
+          (manage&&!empty?'<button class="btn btn-add btn-sm" data-inv-use="'+r.id+'">Use</button> ':'')+
+          '<button class="btn btn-secondary btn-sm" data-inv-hist="'+r.id+'" title="Movement history">History</button> '+
+          (manage?'<button class="btn btn-secondary btn-sm" data-inv-edit="'+r.id+'" title="Edit">✎</button>':'')+
+        '</td></tr>';
+    }).join('')+'</tbody></table>';
+}
+function wireInvRowActions(root, fixedProjectId){
+  root.querySelectorAll('[data-inv-use]').forEach(function(b){ b.addEventListener('click', function(){ openInventoryUse(state.inventory[b.dataset.invUse], fixedProjectId); }); });
+  root.querySelectorAll('[data-inv-hist]').forEach(function(b){ b.addEventListener('click', function(){ openInventoryHistory(state.inventory[b.dataset.invHist]); }); });
+  root.querySelectorAll('[data-inv-edit]').forEach(function(b){ b.addEventListener('click', function(){ openInventoryForm(state.inventory[b.dataset.invEdit]); }); });
+}
+/* a sub-modal opened from inside the project detail modal returns there on
+   close (same modalReturnTo pattern as the item photo gallery) */
+function invAfterClose(){
+  if(detailProjId && detailTab==='inventory' && modalBackdrop.classList.contains('open') && document.getElementById('detailBody')) return function(){ renderProjectDetail(); };
+  return null;
+}
+function invFinish(back){ if(back){ modalReturnTo=null; back(); } else closeModal(); renderCurrent(); }
+
+/* ---------- record / edit ---------- */
+function openInventoryForm(r){
+  r=r||{}; var isNew=!r.id; var back=invAfterClose();
+  var cost=canSeeInvCost();
+  var projOpts='<option value="">— Not from a tracked project —</option>'+sortedProjects().map(function(p){ return '<option value="'+p.id+'"'+(r.sourceProjectId===p.id?' selected':'')+'>'+esc(p.name)+'</option>'; }).join('');
+  openModal(
+    '<div class="modal-head"><h2>'+(isNew?'Record Leftover Material':'Edit Inventory Material')+'</h2><button class="modal-close" data-close>&times;</button></div>'+
+    '<div class="form-grid">'+
+      '<div class="field full"><label>Left over from project</label><select id="invfProj">'+projOpts+'</select></div>'+
+      '<div class="field full" id="invfOtherWrap"><label>Source (if not a tracked project)</label><input type="text" id="invfOther" value="'+esc(r.sourceProjectId?'':(r.sourceLabel||''))+'" placeholder="e.g. old site name, supplier return, general stock"></div>'+
+      (isNew?'<div class="field full" id="invfPickWrap" style="display:none"><label>Copy from a project item (optional)</label><select id="invfPick"></select><div class="hint">Fills in description, unit and category from the BQ item — edit afterwards as needed.</div></div>':'')+
+      '<div class="field full"><label>Material description *</label><input type="text" id="invfDesc" value="'+esc(r.description||'')+'" placeholder="e.g. uPVC pipe 50mm class D"></div>'+
+      '<div class="field full"><label>Brand / model / specification</label><input type="text" id="invfSpec" value="'+esc(r.spec||'')+'" placeholder="e.g. Grundfos SP 5A-12, 2HP 415V"></div>'+
+      '<div class="field"><label>Category</label><input type="text" id="invfCat" list="invfCatList" value="'+esc(r.category||'')+'" placeholder="e.g. Pipes & Fittings"><datalist id="invfCatList">'+invCategories().map(function(c){ return '<option value="'+esc(c)+'">'; }).join('')+'</datalist></div>'+
+      selField('Condition','invfCond',INV_CONDITIONS,r.condition||'new')+
+      '<div class="field"><label>Quantity *</label><input type="number" step="any" min="0" id="invfQty" value="'+esc(r.qty==null?'':r.qty)+'"></div>'+
+      field('Unit','invfUnit',r.unit)+
+      '<div class="field"><label>Store location</label><input type="text" id="invfLoc" list="invfLocList" value="'+esc(r.location||'')+'" placeholder="e.g. Ipoh store, rack B"><datalist id="invfLocList">'+Array.from(new Set(invList().map(function(x){ return x.location; }).filter(Boolean))).map(function(c){ return '<option value="'+esc(c)+'">'; }).join('')+'</datalist></div>'+
+      field('Date recorded','invfDate',r.recordedAt||todayISO(),'date')+
+      (cost?field('Unit cost (RM)','invfCost',r.unitCost,'number'):'')+
+      '<div class="field full"><label>Notes</label><textarea id="invfNotes">'+esc(r.notes||'')+'</textarea></div>'+
+    '</div>'+
+    (isNew?'':'<div class="field hint">Changing the quantity here records an adjustment in the history. To take material for a project, use <b>Use</b> instead.</div>')+
+    '<div class="modal-foot">'+
+      (!isNew&&isAdmin()?'<button class="btn btn-danger" data-del>Delete</button>':'')+
+      '<button class="btn btn-secondary" data-close>Cancel</button>'+
+      '<button class="btn btn-primary" id="invfSave">'+(isNew?'Add to Inventory':'Save')+'</button>'+
+    '</div>');
+  bindClose(); modalReturnTo=back;
+  var projSel=document.getElementById('invfProj');
+  function refreshSource(){
+    document.getElementById('invfOtherWrap').style.display=projSel.value?'none':'block';
+    var pw=document.getElementById('invfPickWrap'); if(!pw) return;
+    var its=projSel.value? projectItems(projSel.value) : [];
+    pw.style.display=its.length?'block':'none';
+    document.getElementById('invfPick').innerHTML='<option value="">— Choose an item —</option>'+its.map(function(it){
+      var d=(it.description||''); return '<option value="'+it.id+'">'+esc((it.no?it.no+'  ':'')+(d.length>110?d.slice(0,110)+'…':d))+'</option>'; }).join('');
+  }
+  projSel.addEventListener('change', refreshSource); refreshSource();
+  var pick=document.getElementById('invfPick');
+  if(pick) pick.addEventListener('change', function(){
+    var it=state.items[pick.value]; if(!it) return;
+    document.getElementById('invfDesc').value=it.description||'';
+    document.getElementById('invfUnit').value=it.unit||'';
+    if(!val('invfCat') && it.section) document.getElementById('invfCat').value=it.section;
+  });
+  document.getElementById('invfSave').addEventListener('click', function(){
+    var desc=val('invfDesc').trim(); if(!desc){ toast('Description required','err'); return; }
+    var q=val('invfQty'); if(q===''||isNaN(Number(q))||Number(q)<0){ toast('Enter a quantity','err'); return; }
+    var qty=Number(q); var oldQty=Number(r.qty)||0;
+    var pid=projSel.value;
+    var obj=Object.assign({}, r, {
+      description:desc, spec:val('invfSpec').trim(), category:val('invfCat').trim(), condition:val('invfCond'),
+      qty:qty, unit:val('invfUnit').trim(), location:val('invfLoc').trim(), recordedAt:val('invfDate')||todayISO(),
+      sourceProjectId:pid, sourceLabel: pid? projName(pid) : val('invfOther').trim(), notes:val('invfNotes').trim(),
+      unitCost: cost? (val('invfCost')===''?'':Number(val('invfCost'))) : (r.unitCost==null?'':r.unitCost),
+      createdAt:r.createdAt||Date.now(), createdBy:r.createdBy||myName(), updatedAt:Date.now()
+    });
+    put('inventory', obj);
+    if(isNew) invLog({ invId:obj.id, type:'in', qty:qty, projectId:pid, projectLabel:obj.sourceLabel, date:obj.recordedAt, note:'Recorded as leftover' });
+    else if(Math.abs(qty-oldQty)>1e-9) invLog({ invId:obj.id, type:'adjust', qty:qty-oldQty, projectId:'', projectLabel:'', note:'Quantity corrected '+fmtNum(oldQty)+' → '+fmtNum(qty) });
+    toast(isNew?'Added to inventory':'Saved','ok'); invFinish(back);
+  });
+  var del=modalBox.querySelector('[data-del]');
+  if(del) del.addEventListener('click', function(){
+    if(!confirm('Delete "'+r.description+'" and its movement history from inventory? This cannot be undone.')) return;
+    invLogsFor(r.id).forEach(function(l){ remove('inventoryLog', l.id); });
+    remove('inventory', r.id); toast('Deleted'); invFinish(back);
+  });
+}
+
+/* ---------- take material for a project ---------- */
+function openInventoryUse(r, fixedProjectId){
+  if(!r) return; var back=invAfterClose(); var avail=Number(r.qty)||0;
+  var projOpts='<option value="">— Choose project —</option>'+sortedProjects().filter(function(p){ return p.status!=='completed' || p.id===fixedProjectId; })
+    .map(function(p){ return '<option value="'+p.id+'"'+(fixedProjectId===p.id?' selected':'')+'>'+esc(p.name)+'</option>'; }).join('')+
+    '<option value="__other">Other (type below)</option>';
+  openModal(
+    '<div class="modal-head"><div><h2>Use Material</h2><div class="sub">'+esc(r.description)+' • '+invQtyText(r)+' available</div></div><button class="modal-close" data-close>&times;</button></div>'+
+    '<div class="form-grid">'+
+      '<div class="field full"><label>For project *</label><select id="invuProj">'+projOpts+'</select></div>'+
+      '<div class="field full" id="invuOtherWrap" style="display:none"><label>Project / site name *</label><input type="text" id="invuOther"></div>'+
+      '<div class="field"><label>Quantity to take *</label><input type="number" step="any" min="0" max="'+avail+'" id="invuQty" value="'+avail+'"><div class="hint">Max '+fmtNum(avail)+(r.unit?' '+esc(r.unit):'')+'</div></div>'+
+      field('Date','invuDate',todayISO(),'date')+
+      '<div class="field full"><label>Note</label><input type="text" id="invuNote" placeholder="optional"></div>'+
+    '</div>'+
+    '<div class="modal-foot"><button class="btn btn-secondary" data-close>Cancel</button><button class="btn btn-add" id="invuSave">Take from Inventory</button></div>');
+  bindClose(); modalReturnTo=back;
+  var sel=document.getElementById('invuProj');
+  sel.addEventListener('change', function(){ document.getElementById('invuOtherWrap').style.display=sel.value==='__other'?'block':'none'; });
+  document.getElementById('invuSave').addEventListener('click', function(){
+    var cur=state.inventory[r.id]; if(!cur){ toast('That record no longer exists','err'); return; }
+    var have=Number(cur.qty)||0, n=Number(val('invuQty'));
+    if(!(n>0)){ toast('Enter a quantity','err'); return; }
+    if(n>have+1e-9){ toast('Only '+fmtNum(have)+' available','err'); return; }
+    var pid=sel.value==='__other'?'':sel.value, label=sel.value==='__other'? val('invuOther').trim() : (pid?projName(pid):'');
+    if(!label){ toast('Choose the project the material is for','err'); return; }
+    put('inventory', Object.assign({}, cur, { qty: Math.round((have-n)*1e6)/1e6, updatedAt:Date.now() }));
+    invLog({ invId:cur.id, type:'out', qty:-n, projectId:pid, projectLabel:label, date:val('invuDate')||todayISO(), note:val('invuNote').trim() });
+    toast('Taken '+fmtNum(n)+(cur.unit?' '+cur.unit:'')+' for '+esc(label),'ok'); invFinish(back);
+  });
+}
+
+/* ---------- movement history ---------- */
+function openInventoryHistory(r){
+  if(!r) return; var back=invAfterClose();
+  var logs=invLogsFor(r.id); var TYPE={ 'in':'Recorded', out:'Taken', adjust:'Adjusted' };
+  openModal(
+    '<div class="modal-head"><div><h2>'+esc(r.description)+'</h2><div class="sub">'+[r.spec,r.category,invQtyText(r)+' in stock',r.location].filter(Boolean).map(function(x){ return x===invQtyText(r)+' in stock'?x:esc(x); }).join(' • ')+'</div></div><button class="modal-close" data-close>&times;</button></div>'+
+    (logs.length?'<table class="item-table"><thead><tr><th>Date</th><th>Movement</th><th class="num-col">Qty</th><th>Project</th><th>By</th><th>Note</th></tr></thead><tbody>'+
+      logs.map(function(l){ var q=Number(l.qty)||0;
+        return '<tr><td style="white-space:nowrap">'+fmtDate(l.date)+'</td><td>'+(TYPE[l.type]||esc(l.type))+'</td>'+
+          '<td class="num-col" style="color:'+(q<0?'#ff8fa3':'#5dfc8d')+'">'+(q>0?'+':'')+fmtNum(q)+'</td>'+
+          '<td>'+esc(l.projectId&&state.projects[l.projectId]?state.projects[l.projectId].name:(l.projectLabel||''))+'</td><td>'+esc(l.byName||'')+'</td><td>'+esc(l.note||'')+'</td></tr>'; }).join('')+
+      '</tbody></table>':'<div class="empty-state" style="padding:24px 0">No movements recorded.</div>')+
+    '<div class="modal-foot"><button class="btn btn-secondary" data-close>Close</button></div>', true);
+  bindClose(); modalReturnTo=back;
+}
+
+/* ---------- project detail: Inventory tab ---------- */
+function detailInventory(p){
+  var manage=canManageInventory();
+  var sugg=invSuggestionsFor(p);
+  var fromHere=invList().filter(function(r){ return r.sourceProjectId===p.id; })
+    .sort(function(a,b){ return (b.recordedAt||'')<(a.recordedAt||'')?-1:1; });
+  var taken=Object.values(state.inventoryLog||{}).filter(function(l){ return l.type==='out' && l.projectId===p.id; })
+    .sort(function(a,b){ return (b.date||'')<(a.date||'')?-1:1; });
+  var hasItems=projectItems(p.id).length>0;
+  return '<div class="mini-toolbar"><div style="font-size:12px;color:#7a8bb0">'+invInStock().length+' material lines in stock across all projects</div>'+
+      (manage?'<button class="btn btn-add btn-sm" data-inv-record>+ Record Leftover Material</button>':'')+'</div>'+
+    '<div class="panel"><h3>Suitable stock for this project</h3>'+
+      (!hasItems?'<div style="font-size:13px;color:#7a8bb0">Add this project\'s items first — stock is matched against them. You can still browse everything on the <b>Inventory</b> page.</div>'
+       : sugg.length? '<div style="font-size:12px;color:#7a8bb0;margin-bottom:8px">In-stock material whose description matches this project\'s items. Check spec and condition before using.</div>'+invTableHTML(sugg,{ showSource:true, matchCol:true })
+       : '<div style="font-size:13px;color:#7a8bb0">No in-stock material matches this project\'s items. Browse the <b>Inventory</b> page to search manually.</div>')+
+    '</div>'+
+    '<div class="panel"><h3>Leftover material recorded from this project</h3>'+
+      (fromHere.length? invTableHTML(fromHere,{}) : '<div style="font-size:13px;color:#7a8bb0">None recorded yet.'+(manage?' When this project has material left over, click <b>+ Record Leftover Material</b>.':'')+'</div>')+
+    '</div>'+
+    '<div class="panel"><h3>Material taken from inventory for this project</h3>'+
+      (taken.length? '<table class="item-table"><thead><tr><th>Date</th><th>Material</th><th class="num-col">Qty</th><th>From Project</th><th>By</th><th>Note</th></tr></thead><tbody>'+
+        taken.map(function(l){ var r=state.inventory[l.invId]||{};
+          return '<tr><td style="white-space:nowrap">'+fmtDate(l.date)+'</td><td>'+esc(r.description||'(deleted record)')+'</td><td class="num-col">'+fmtNum(-(Number(l.qty)||0))+(r.unit?' '+esc(r.unit):'')+'</td>'+
+            '<td>'+esc(invSourceLabel(r))+'</td><td>'+esc(l.byName||'')+'</td><td>'+esc(l.note||'')+'</td></tr>'; }).join('')+'</tbody></table>'
+       : '<div style="font-size:13px;color:#7a8bb0">Nothing taken from inventory yet.</div>')+
+    '</div>';
+}
+function wireDetailInventory(p){
+  var body=document.getElementById('detailBody'); if(!body) return;
+  var rec=body.querySelector('[data-inv-record]'); if(rec) rec.addEventListener('click', function(){ openInventoryForm({ sourceProjectId:p.id }); });
+  wireInvRowActions(body, p.id);
 }
 
 /* =====================================================================
