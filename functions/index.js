@@ -420,9 +420,7 @@ const PUMP_CURVE_SCHEMA = {
     notes: { type: 'string', description: 'Which curve was read, any unit conversion, and anything the person checking should look at' },
     curve: {
       type: 'array',
-      minItems: 8,
-      maxItems: 15,
-      description: 'Points read along the Q-H curve from shut-off to the end of the curve, in ascending flow order',
+      description: '8 to 15 points read along the Q-H curve from shut-off to the end of the curve, in ascending flow order',
       items: {
         type: 'object',
         additionalProperties: false,
@@ -582,6 +580,67 @@ async function fetchPumpCurveBlock(storagePath) {
   return pumpCurveMediaBlock(buffer, contentType);
 }
 
+/* Anthropic structured outputs accept array minItems of 0 or 1 only, and
+   reject maxItems, minimum/maximum, minLength/maxLength and pattern. The
+   prompt still asks for 8 to 15 points; those bounds are checked here. */
+const PUMP_CURVE_MIN_POINTS = 8;
+const PUMP_CURVE_MAX_POINTS = 15;
+
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function curvePoints(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const points = [];
+  for (const pt of list) {
+    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
+    if (!isFiniteNumber(pt.flow) || !isFiniteNumber(pt.head)) continue;
+    points.push({
+      flow: pt.flow,
+      head: pt.head,
+      eff: isFiniteNumber(pt.eff) ? pt.eff : null,
+      powerKw: isFiniteNumber(pt.powerKw) ? pt.powerKw : null
+    });
+  }
+  points.sort((a, b) => a.flow - b.flow || a.head - b.head);
+  return points;
+}
+
+/* First and last point stay, so a long curve still runs from shut-off to the end. */
+function limitCurveLength(points) {
+  const n = points.length;
+  if (n <= PUMP_CURVE_MAX_POINTS) return points;
+  const out = [];
+  const last = n - 1;
+  const steps = PUMP_CURVE_MAX_POINTS - 1;
+  for (let i = 0; i < PUMP_CURVE_MAX_POINTS; i++) {
+    out.push(points[Math.floor(i * last / steps)]);
+  }
+  return out;
+}
+
+function normalizePumpCurve(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new HttpsError('internal', 'The AI response could not be read. Try again.');
+  }
+  const usable = curvePoints(parsed.curve);
+  if (usable.length < PUMP_CURVE_MIN_POINTS) {
+    const noun = usable.length === 1 ? 'point' : 'points';
+    throw new HttpsError('internal',
+      `The curve has ${usable.length} usable ${noun}; at least ${PUMP_CURVE_MIN_POINTS} are required. Try again.`);
+  }
+  let curve = usable;
+  let notes = parsed.notes;
+  if (usable.length > PUMP_CURVE_MAX_POINTS) {
+    curve = limitCurveLength(usable);
+    const sentence = `Kept ${curve.length} of ${usable.length} points, spread from shut-off to the end of the curve.`;
+    const base = typeof notes === 'string' ? notes.trim() : '';
+    notes = base ? base + ' ' + sentence : sentence;
+  }
+  return notes === parsed.notes ? { ...parsed, curve } : { ...parsed, curve, notes };
+}
+
 /* Separate from the handler so it can be tested against a stubbed client. */
 async function readPumpCurveDocument(client, blocks, hints) {
   const response = await client.beta.messages.create({
@@ -609,7 +668,13 @@ async function readPumpCurveDocument(client, blocks, hints) {
     throw new HttpsError('internal', 'The AI response was cut short. Try again.');
   }
   const text = response.content.filter(b => b.type === 'text').map(b => b.text).join('');
-  return JSON.parse(text);
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (e) {
+    throw new HttpsError('internal', 'The AI response could not be read. Try again.');
+  }
+  return normalizePumpCurve(parsed);
 }
 
 exports.readPumpCurve = onCall(

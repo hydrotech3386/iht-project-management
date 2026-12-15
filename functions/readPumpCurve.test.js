@@ -80,8 +80,10 @@ describe('readPumpCurveDocument', () => {
     assert.deepEqual(schema.properties.pumpModel.type, ['string', 'null']);
     assert.deepEqual(schema.properties.ratedFlow.type, ['number', 'null']);
     assert.equal(schema.properties.notes.type, 'string');
-    assert.equal(schema.properties.curve.minItems, 8);
-    assert.equal(schema.properties.curve.maxItems, 15);
+    assert.equal(schema.properties.curve.type, 'array');
+    assert.equal(schema.properties.curve.minItems, undefined);
+    assert.equal(schema.properties.curve.maxItems, undefined);
+    assert.deepEqual(unsupportedSchemaKeywords(schema), []);
     assert.equal(schema.properties.curve.items.properties.flow.type, 'number');
     assert.deepEqual(schema.properties.curve.items.properties.eff.type, ['number', 'null']);
     assert.deepEqual(schema.properties.curve.items.properties.powerKw.type, ['number', 'null']);
@@ -117,6 +119,136 @@ describe('readPumpCurveDocument', () => {
       () => readPumpCurveDocument(client, [], {}),
       (e) => e.code === 'internal'
     );
+  });
+
+  it('sorts points by flow and drops points whose flow or head is not a number', async () => {
+    const curve = syntheticCurve();
+    const extra = { flow: 10, head: 22, eff: 'high', powerKw: NaN };
+    curve.curve = curve.curve.slice().reverse();
+    curve.curve.push(
+      { flow: '12', head: 20, eff: 50, powerKw: 2 },
+      { flow: 18, head: null, eff: 50, powerKw: 2 },
+      extra
+    );
+    const client = stubClient({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify(curve) }]
+    });
+
+    const result = await readPumpCurveDocument(client, [], {});
+
+    assert.deepEqual(result.curve.map(p => p.flow), [0, 4, 8, 10, 12, 16, 20, 24, 28]);
+    const kept = result.curve.find(p => p.flow === 10);
+    assert.equal(kept.head, 22);
+    assert.equal(kept.eff, null);
+    assert.equal(kept.powerKw, null);
+    assert.equal(result.pumpModel, curve.pumpModel);
+    assert.equal(result.ratedFlow, curve.ratedFlow);
+    assert.equal(result.notes, curve.notes);
+  });
+
+  it('returns an internal error when fewer than 8 points are usable', async () => {
+    const curve = syntheticCurve();
+    curve.curve = curve.curve.slice(0, 7);
+    curve.curve.push({ flow: 'nope', head: 1, eff: null, powerKw: null });
+    const client = stubClient({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify(curve) }]
+    });
+    await assert.rejects(
+      () => readPumpCurveDocument(client, [], {}),
+      (e) => e.code === 'internal' && /at least 8/.test(e.message)
+    );
+  });
+
+  it('keeps 15 points spread across the flow range when the model returns more', async () => {
+    const curve = syntheticCurve();
+    curve.notes = 'Synthetic test curve.';
+    curve.curve = [];
+    for (let i = 0; i < 20; i++) {
+      curve.curve.push({ flow: 20 - i, head: 40 - i, eff: null, powerKw: null });
+    }
+    const client = stubClient({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify(curve) }]
+    });
+
+    const result = await readPumpCurveDocument(client, [], {});
+
+    assert.equal(result.curve.length, 15);
+    assert.equal(result.curve[0].flow, 1);
+    assert.equal(result.curve[result.curve.length - 1].flow, 20);
+    for (let i = 1; i < result.curve.length; i++) {
+      assert.ok(result.curve[i].flow > result.curve[i - 1].flow);
+    }
+    assert.match(result.notes, /Kept 15 of 20 points/);
+    assert.match(result.notes, /^Synthetic test curve\./);
+  });
+});
+
+/* Keywords Anthropic's structured-output grammar rejects with HTTP 400.
+   minItems may only be 0 or 1. pattern is listed because a pattern the
+   grammar cannot compile is also a 400, and this callable must not send one. */
+const ANTHROPIC_REJECTED_SCHEMA_KEYS = new Set([
+  'maxItems', 'minLength', 'maxLength', 'minimum', 'maximum',
+  'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf', 'pattern',
+  'uniqueItems', 'contains', 'minContains', 'maxContains',
+  'minProperties', 'maxProperties', 'patternProperties',
+  'unevaluatedProperties', 'unevaluatedItems', 'propertyNames', 'prefixItems',
+  'oneOf', 'not', 'if', 'then', 'else', 'dependentRequired', 'dependentSchemas'
+]);
+const ANTHROPIC_STRING_FORMATS = new Set([
+  'date-time', 'time', 'date', 'duration', 'email', 'hostname', 'uri', 'ipv4', 'ipv6', 'uuid'
+]);
+
+function unsupportedSchemaKeywords(node, path = '$', hits = []) {
+  if (Array.isArray(node)) {
+    node.forEach((item, i) => unsupportedSchemaKeywords(item, path + '[' + i + ']', hits));
+    return hits;
+  }
+  if (!node || typeof node !== 'object') return hits;
+  const types = Array.isArray(node.type) ? node.type : (typeof node.type === 'string' ? [node.type] : []);
+  const isObject = types.includes('object') || (node.properties && typeof node.properties === 'object');
+  if (isObject && node.additionalProperties !== false) hits.push(path + '.additionalProperties');
+  if (Object.prototype.hasOwnProperty.call(node, 'format') && !ANTHROPIC_STRING_FORMATS.has(node.format)) {
+    hits.push(path + '.format');
+  }
+  for (const [key, value] of Object.entries(node)) {
+    const here = path + '.' + key;
+    if (key === 'minItems') {
+      if (value !== 0 && value !== 1) hits.push(here + '=' + String(value));
+    } else if (ANTHROPIC_REJECTED_SCHEMA_KEYS.has(key)) {
+      hits.push(here);
+    }
+    unsupportedSchemaKeywords(value, here, hits);
+  }
+  return hits;
+}
+
+describe('Anthropic output schema', () => {
+  it('flags minItems above 1 and the other rejected keywords', () => {
+    const bad = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        curve: {
+          type: 'array',
+          minItems: 6,
+          maxItems: 15,
+          items: { type: 'number', minimum: 0, maximum: 100, pattern: '^[0-9]+$' }
+        },
+        label: { type: 'string', minLength: 1, maxLength: 8 }
+      }
+    };
+    const hits = unsupportedSchemaKeywords(bad);
+    for (const key of ['minItems=6', 'maxItems', 'minimum', 'maximum', 'pattern', 'minLength', 'maxLength']) {
+      assert.ok(hits.some(hit => hit.includes(key)), key);
+    }
+    assert.deepEqual(unsupportedSchemaKeywords({
+      type: 'array',
+      minItems: 1,
+      items: { type: 'string', format: 'uuid' }
+    }), []);
   });
 });
 
