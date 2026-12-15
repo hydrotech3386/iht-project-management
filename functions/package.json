@@ -3,6 +3,9 @@
   "description": "Cloud Functions for the Hydrotech Project Management app",
   "private": true,
   "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "engines": {
     "node": "24"
   },
