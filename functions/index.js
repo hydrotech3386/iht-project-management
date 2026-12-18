@@ -304,7 +304,8 @@ const NAMEPLATE_FIELDS = {
     power: 'Rated output power in kW, number only',
     motorEff: 'Rated efficiency in percent, number only',
     ratedV: 'Rated voltage in volts',
-    ratedA: 'Rated full-load current in amps'
+    ratedA: 'Rated full-load current in amps',
+    powerFactor: 'Power factor (cos φ). One number as text, or several values with voltage and frequency separated by "; ". Null if not printed'
   }
 };
 const NAMEPLATE_SYSTEM = `You read equipment nameplates in photos for pump energy audits in Malaysia. The figures feed energy-saving calculations that customers rely on, so a blank is much better than a guess.
@@ -314,6 +315,8 @@ Report only what the plate shows. If a value is missing, worn or unclear, return
 Convert units where the field asks for a specific one, and say so in notes: l/s x 3.6 and US gpm x 0.2271 to m3/h, feet x 0.3048 to metres, HP x 0.746 to kW.
 
 When a plate lists several ratings, use the 50 Hz line, and the voltage closest to the 400 V supply with its matching current. Mention the alternatives in notes.
+
+Power factor (cos φ) is usually printed on a motor plate. Return it in powerFactor and do not guess it from efficiency, current or a typical value. If only one is printed, return that number only. If the plate lists more than one, for different frequencies or voltages, return each with its voltage and frequency, separated by "; " (for example "0.86 at 400 V 50 Hz; 0.82 at 380 V 60 Hz").
 
 The one permitted inference is motor poles from rated speed when poles are not printed (about 2900 rpm is 2 poles, 1450 is 4, 960 is 6, 720 is 8). Say so in notes when you do this.
 
@@ -393,6 +396,9 @@ exports.readNameplate = onCall(
     }
   }
 );
+
+/* Not a Cloud Function. Exported so the unit test can call it with a stub client. */
+exports.readNameplateImages = readNameplateImages;
 
 /* =====================================================================
    readPumpCurve — Pump Tests app. Reads a manufacturer performance curve
