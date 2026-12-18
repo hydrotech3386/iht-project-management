@@ -299,13 +299,14 @@ const NAMEPLATE_FIELDS = {
   motor: {
     motorBrand: 'Motor manufacturer',
     motorModel: 'Motor model, type or frame designation, exactly as printed',
-    rpm: 'Rated speed in rpm at 50 Hz, number only',
+    rpm: 'Speed in rpm at 415 V on the 50 Hz column. One number',
     pole: 'Number of poles, number only',
     power: 'Rated output power in kW, number only',
-    motorEff: 'Rated efficiency in percent, number only',
-    ratedV: 'Rated voltage in volts',
-    ratedA: 'Rated full-load current in amps',
-    powerFactor: 'Power factor (cos φ). One number as text, or several values with voltage and frequency separated by "; ". Null if not printed'
+    motorEff: 'Efficiency in percent at 415 V, 50 Hz. One number. Null if not printed',
+    ratedV: 'Supply voltage used, normally 415. One number',
+    ratedA: 'Full-load current (FLA) in amps at 415 V, 50 Hz, delta. One number. Null if not printed',
+    imax: 'Maximum current (Imax) in amps at 415 V, 50 Hz, delta. One number. Null if not printed',
+    powerFactor: 'Power factor (cos φ) at 415 V, 50 Hz. One number between 0.5 and 1. Null if not printed'
   }
 };
 const NAMEPLATE_SYSTEM = `You read equipment nameplates in photos for pump energy audits in Malaysia. The figures feed energy-saving calculations that customers rely on, so a blank is much better than a guess.
@@ -314,16 +315,23 @@ Report only what the plate shows. If a value is missing, worn or unclear, return
 
 Convert units where the field asks for a specific one, and say so in notes: l/s x 3.6 and US gpm x 0.2271 to m3/h, feet x 0.3048 to metres, HP x 0.746 to kW.
 
-When a plate lists several ratings, use the 50 Hz line, and the voltage closest to the 400 V supply with its matching current. Mention the alternatives in notes.
+Motors here run on 415 V, 3-phase, 50 Hz. When a plate has separate 50 Hz and 60 Hz columns, use only the 50 Hz column. Ignore 60 Hz.
 
-Power factor (cos φ) is usually printed on a motor plate. Return it in powerFactor and do not guess it from efficiency, current or a typical value. If only one is printed, return that number only. If the plate lists more than one, for different frequencies or voltages, return each with its voltage and frequency, separated by "; " (for example "0.86 at 400 V 50 Hz; 0.82 at 380 V 60 Hz").
+A slash separates delta (the lower voltage, the one to use) from star. A voltage range such as 380-415 is paired with the value range in the same order: the first number belongs to the first voltage and the second number to the second. Decimal commas are decimals (28,0 means 28.0). Return the single number for 415 V. If 415 is not printed, use the end of the delta range closest to 415. Example: U 380-415/660-690, FLA 28,0-26,0/16,2-15,6, Imax 31,0-28,5/17,8-17,2, n 2930-2950, cos φ 0,89-0,87 and eff 91.9% gives ratedV 415, ratedA 26.0, imax 28.5, rpm 2950, powerFactor 0.87, motorEff 91.9.
+
+Power factor (cos φ) is usually printed. Return it in powerFactor and do not guess it from efficiency, current or a typical value. Copy the 50 Hz lines as printed into plateText so a person can check the choice.
 
 The one permitted inference is motor poles from rated speed when poles are not printed (about 2900 rpm is 2 poles, 1450 is 4, 960 is 6, 720 is 8). Say so in notes when you do this.
 
 Use notes for conversions, unclear characters and anything the person checking should look at. Keep notes to one or two short sentences, or an empty string if there is nothing to flag.`;
 
 function nameplateSchema(kind) {
-  const properties = { notes: { type: 'string', description: 'Conversions, doubts and alternatives for the person checking' } };
+  const properties = {
+    notes: { type: 'string', description: 'Conversions, doubts and alternatives for the person checking' }
+  };
+  if (kind === 'motor') {
+    properties.plateText = { type: 'string', description: 'The 50 Hz nameplate lines as printed, including the ranges, so a person can check the chosen numbers. Empty string if there is nothing to copy.' };
+  }
   for (const [k, description] of Object.entries(NAMEPLATE_FIELDS[kind])) {
     properties[k] = { type: ['string', 'null'], description };
   }

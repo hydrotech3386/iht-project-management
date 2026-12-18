@@ -32,9 +32,17 @@ describe('readNameplate power factor', () => {
     assert.ok(schema.required.includes('powerFactor'));
     assert.deepEqual(schema.properties.powerFactor.type, ['string', 'null']);
     assert.match(schema.properties.powerFactor.description, /cos/);
+    assert.ok(schema.required.includes('imax'));
+    assert.ok(schema.required.includes('plateText'));
+    assert.equal(schema.properties.plateText.type, 'string');
+    assert.match(schema.properties.imax.description, /415/);
     assert.match(body.system, /[Pp]ower factor \(cos φ\)/);
     assert.match(body.system, /do not guess it from efficiency/i);
-    assert.match(body.system, /0\.86 at 400 V 50 Hz/);
+    assert.match(body.system, /only the 50 Hz column/);
+    assert.match(body.system, /Ignore 60 Hz/);
+    assert.match(body.system, /415/);
+    assert.match(body.system, /28,0-26,0/);
+    assert.match(body.system, /imax 28\.5/);
 
     const pump = stubClient('{"pumpBrand":"Acme","notes":""}');
     await readNameplateImages(pump, 'pump', ['synthetic-jpeg']);
