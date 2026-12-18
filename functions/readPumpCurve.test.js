@@ -31,6 +31,7 @@ function syntheticCurve() {
     minFlow: 8,
     maxFlow: 28,
     notes: 'Synthetic test curve. Flows were already in m3/h.',
+    efficiency: [],
     curve
   };
 }
@@ -76,13 +77,22 @@ describe('readPumpCurveDocument', () => {
     assert.equal(body.output_config.format.type, 'json_schema');
 
     const schema = body.output_config.format.schema;
-    assert.deepEqual(schema.required, ['pumpModel', 'ratedFlow', 'ratedHead', 'speedRpm', 'curve', 'minFlow', 'maxFlow', 'notes']);
+    assert.deepEqual(schema.required, ['pumpModel', 'ratedFlow', 'ratedHead', 'speedRpm', 'curve', 'efficiency', 'minFlow', 'maxFlow', 'notes']);
     assert.deepEqual(schema.properties.pumpModel.type, ['string', 'null']);
     assert.deepEqual(schema.properties.ratedFlow.type, ['number', 'null']);
     assert.equal(schema.properties.notes.type, 'string');
     assert.equal(schema.properties.curve.type, 'array');
     assert.equal(schema.properties.curve.minItems, undefined);
     assert.equal(schema.properties.curve.maxItems, undefined);
+    assert.equal(schema.properties.efficiency.type, 'array');
+    assert.equal(schema.properties.efficiency.minItems, undefined);
+    assert.equal(schema.properties.efficiency.maxItems, undefined);
+    assert.equal(schema.properties.efficiency.items.properties.flow.type, 'number');
+    assert.equal(schema.properties.efficiency.items.properties.eta.type, 'number');
+    assert.match(body.system, /efficiency curve/);
+    assert.match(body.system, /empty efficiency array/);
+    assert.match(body.system, /Grundfos/);
+    assert.match(body.system, /8 to 15 points in ascending flow order, from the start of the drawn efficiency curve/);
     assert.deepEqual(unsupportedSchemaKeywords(schema), []);
     assert.equal(schema.properties.curve.items.properties.flow.type, 'number');
     assert.deepEqual(schema.properties.curve.items.properties.eff.type, ['number', 'null']);
@@ -183,6 +193,52 @@ describe('readPumpCurveDocument', () => {
     }
     assert.match(result.notes, /Kept 15 of 20 points/);
     assert.match(result.notes, /^Synthetic test curve\./);
+    assert.deepEqual(result.efficiency, []);
+  });
+
+  it('reads efficiency points on their own curve and caps them at 15', async () => {
+    const curve = syntheticCurve();
+    curve.notes = 'Synthetic test curve.';
+    curve.efficiency = [
+      { flow: 12, eta: 70 },
+      { flow: '8', eta: 40 },
+      { eta: 55 },
+      { flow: 4, eta: 120 },
+      { flow: 4, eta: 50 }
+    ];
+    for (let i = 0; i < 20; i++) curve.efficiency.push({ flow: i, eta: 40 + i });
+    const client = stubClient({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify(curve) }]
+    });
+
+    const result = await readPumpCurveDocument(client, [], {});
+
+    assert.equal(result.efficiency.length, 15);
+    assert.equal(result.efficiency[0].flow, 0);
+    assert.equal(result.efficiency[result.efficiency.length - 1].flow, 19);
+    assert.ok(result.efficiency.every(p => p.eta <= 100));
+    assert.match(result.notes, /Kept 15 of 22 efficiency points/);
+    assert.equal(result.curve.length, 8);
+  });
+
+  it('keeps a short efficiency curve and leaves it empty when the sheet has none', async () => {
+    const curve = syntheticCurve();
+    curve.efficiency = [{ flow: 20, eta: 60 }, { flow: 10, eta: 40 }, { flow: 30, eta: null }];
+    const client = stubClient({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify(curve) }]
+    });
+    const result = await readPumpCurveDocument(client, [], {});
+    assert.deepEqual(result.efficiency, [{ flow: 10, eta: 40 }, { flow: 20, eta: 60 }]);
+
+    delete curve.efficiency;
+    const bare = stubClient({
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: JSON.stringify(curve) }]
+    });
+    const empty = await readPumpCurveDocument(bare, [], {});
+    assert.deepEqual(empty.efficiency, []);
   });
 });
 
