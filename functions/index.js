@@ -423,7 +423,7 @@ const PUMP_CURVE_IMAGE_TYPES = {
 const PUMP_CURVE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['pumpModel', 'ratedFlow', 'ratedHead', 'speedRpm', 'curve', 'minFlow', 'maxFlow', 'notes'],
+  required: ['pumpModel', 'ratedFlow', 'ratedHead', 'speedRpm', 'curve', 'efficiency', 'minFlow', 'maxFlow', 'notes'],
   properties: {
     pumpModel: { type: ['string', 'null'], description: 'Pump model or type designation, exactly as printed, or null if it is not shown' },
     ratedFlow: { type: ['number', 'null'], description: 'Duty-point flow in m3/h, or null if it is not shown' },
@@ -432,6 +432,19 @@ const PUMP_CURVE_SCHEMA = {
     minFlow: { type: ['number', 'null'], description: 'Minimum flow in m3/h: the allowable operating range when shown, otherwise the start of the curve. Null if you cannot tell' },
     maxFlow: { type: ['number', 'null'], description: 'Maximum flow in m3/h: the allowable operating range when shown, otherwise the end of the curve. Null if you cannot tell' },
     notes: { type: 'string', description: 'Which curve was read, any unit conversion, and anything the person checking should look at' },
+    efficiency: {
+      type: 'array',
+      description: '8 to 15 points read along the efficiency curve (pump efficiency against flow) when the sheet shows one, in ascending flow order. Empty when there is no efficiency curve',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['flow', 'eta'],
+        properties: {
+          flow: { type: 'number', description: 'Flow in m3/h' },
+          eta: { type: 'number', description: 'Pump efficiency in percent at that flow' }
+        }
+      }
+    },
     curve: {
       type: 'array',
       description: '8 to 15 points read along the Q-H curve from shut-off to the end of the curve, in ascending flow order',
@@ -455,7 +468,9 @@ Report only what the document shows. If a value is missing, worn or unclear, ret
 
 Read the Q-H curve from shut-off (the leftmost point shown) to the end of the drawn curve. Return 8 to 15 points in ascending flow order. Use points printed in a table when the sheet has one; otherwise read them off the plotted curve at roughly even intervals. Do not extrapolate past the drawn curve.
 
-flow is m3/h. head is metres. eff is efficiency in percent, or null when efficiency is not shown. powerKw is pump shaft power P2 in kW, or null when power is not shown. Do not use motor input power P1 in place of P2.
+flow is m3/h. head is metres. eff on a Q-H point is the efficiency printed at that same flow, or null when it is not shown. powerKw is pump shaft power P2 in kW, or null when power is not shown. Do not use motor input power P1 in place of P2.
+
+When the datasheet shows an efficiency curve (pump efficiency η against flow, often drawn under the Q-H curve, as on Grundfos curves), read that curve separately into efficiency. Return 8 to 15 points in ascending flow order, from the start of the drawn efficiency curve to its end. eta is efficiency in percent. Do not extrapolate past the drawn efficiency curve. If the sheet has no efficiency curve, return an empty efficiency array. Do not invent efficiency from power, head or a typical value. The efficiency array is the efficiency curve itself, not a copy of the Q-H points.
 
 ratedFlow and ratedHead are the marked duty point. speedRpm is the speed of the curve you read. minFlow and maxFlow are the allowable operating range in m3/h when the sheet shows one; otherwise the flow at the start and end of the curve you read. Use null when you cannot tell.
 
@@ -634,6 +649,24 @@ function limitCurveLength(points) {
   return out;
 }
 
+function efficiencyPoints(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const points = [];
+  for (const pt of list) {
+    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
+    if (!isFiniteNumber(pt.flow) || !isFiniteNumber(pt.eta)) continue;
+    if (pt.eta < 0 || pt.eta > 100) continue;
+    points.push({ flow: pt.flow, eta: pt.eta });
+  }
+  points.sort((a, b) => a.flow - b.flow || a.eta - b.eta);
+  return points;
+}
+
+function appendNote(notes, sentence) {
+  const base = typeof notes === 'string' ? notes.trim() : '';
+  return base ? base + ' ' + sentence : sentence;
+}
+
 function normalizePumpCurve(parsed) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new HttpsError('internal', 'The AI response could not be read. Try again.');
@@ -648,11 +681,16 @@ function normalizePumpCurve(parsed) {
   let notes = parsed.notes;
   if (usable.length > PUMP_CURVE_MAX_POINTS) {
     curve = limitCurveLength(usable);
-    const sentence = `Kept ${curve.length} of ${usable.length} points, spread from shut-off to the end of the curve.`;
-    const base = typeof notes === 'string' ? notes.trim() : '';
-    notes = base ? base + ' ' + sentence : sentence;
+    notes = appendNote(notes, `Kept ${curve.length} of ${usable.length} points, spread from shut-off to the end of the curve.`);
   }
-  return notes === parsed.notes ? { ...parsed, curve } : { ...parsed, curve, notes };
+  let efficiency = efficiencyPoints(parsed.efficiency);
+  if (efficiency.length > PUMP_CURVE_MAX_POINTS) {
+    const before = efficiency.length;
+    efficiency = limitCurveLength(efficiency);
+    notes = appendNote(notes, `Kept ${efficiency.length} of ${before} efficiency points, spread from the start to the end of the efficiency curve.`);
+  }
+  const next = { ...parsed, curve, efficiency };
+  return notes === parsed.notes ? next : { ...next, notes };
 }
 
 /* Separate from the handler so it can be tested against a stubbed client. */
