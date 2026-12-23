@@ -28,7 +28,8 @@
       "tests": {
         ".read": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists()",
         "pumpSets": { "$id": { ".write": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists()", ".validate": "newData.child('projectId').isString() && newData.child('pumpNo').isString()" } },
-        "records": { "$id": { ".write": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists()", ".validate": "newData.child('projectId').isString() && newData.child('type').val().matches(/^(perf|align|vib|earth)$/)" } }
+        "records": { "$id": { ".write": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists()", ".validate": "newData.child('projectId').isString() && newData.child('type').val().matches(/^(perf|align|vib|earth)$/)" } },
+        "projects": { "$id": { ".write": "auth != null && root.child('pm/users/' + auth.uid + '/roles/0').exists()", ".validate": "newData.child('name').isString() && newData.child('name').val().length > 0" } }
       }
     }
   }
